@@ -7,7 +7,6 @@
  * service inspection, and OpenAI function-calling tool helpers.
  */
 
-import type { Buffer } from "node:buffer";
 import type * as Net from "node:net";
 
 export const DEFAULT_BASE_URL = "https://burst.vers.sh";
@@ -130,7 +129,7 @@ export interface StopServiceResult {
 
 export interface HealthzStatus {
   ok: boolean;
-  active_sessions: number;
+  active_sessions?: number;
   status?: string;
   healthy_backends?: number;
   total_backends?: number;
@@ -218,8 +217,8 @@ class SocketTransport implements Transport {
     this.initialFsDisk = fsDisk;
     this.buffer = initialRemainder;
 
-    this.socket.on("data", (chunk: Buffer) => {
-      this.buffer += chunk.toString("utf8");
+    this.socket.on("data", (chunk: Uint8Array | string) => {
+      this.buffer += typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
       this.drainLines();
     });
     this.socket.on("error", (err: Error) => {
@@ -245,8 +244,8 @@ class SocketTransport implements Transport {
         cleanup();
         reject(new VersShellError("Unix socket closed before greeting"));
       };
-      const onData = (chunk: Buffer) => {
-        acc += chunk.toString("utf8");
+      const onData = (chunk: Uint8Array | string) => {
+        acc += typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
         const nl = acc.indexOf("\n");
         if (nl === -1) return;
         const greetingLine = acc.slice(0, nl);
@@ -556,7 +555,9 @@ export class VersShell {
     const status = typeof data.status === "string" ? data.status : undefined;
     return {
       ok: typeof data.ok === "boolean" ? data.ok : status === "ok",
-      active_sessions: Number(data.active_sessions ?? 0),
+      ...(typeof data.active_sessions === "number"
+        ? { active_sessions: data.active_sessions }
+        : {}),
       ...(status !== undefined ? { status } : {}),
       ...(typeof data.healthy_backends === "number"
         ? { healthy_backends: data.healthy_backends }
@@ -644,10 +645,6 @@ export class VersShell {
     const url = HttpTransport.normalizeBaseUrl(baseUrl);
     const data = await HttpTransport.fetchJson(url, "GET", "/v1/sessions", undefined, apiKey);
     return Array.isArray(data.sessions) ? (data.sessions as Array<Record<string, unknown>>) : [];
-  }
-
-  async [Symbol.asyncDispose](): Promise<void> {
-    await this.close();
   }
 
   async close(): Promise<void> {
@@ -1091,24 +1088,38 @@ export class VersShell {
     let parsed: Record<string, unknown> = {};
     try {
       if (typeof args === "string") {
-        parsed = args.trim() ? (JSON.parse(args) as Record<string, unknown>) : {};
-      } else if (args && typeof args === "object") {
+        const decoded: unknown = args.trim() ? JSON.parse(args) : {};
+        if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+          return JSON.stringify({ ok: false, error: "tool arguments must be a JSON object" });
+        }
+        parsed = decoded as Record<string, unknown>;
+      } else if (args && typeof args === "object" && !Array.isArray(args)) {
         parsed = args;
+      } else if (args !== undefined) {
+        return JSON.stringify({ ok: false, error: "tool arguments must be an object or JSON string" });
       }
 
       if (name === "shell_exec") {
-        const command = String(parsed.command ?? "");
+        if (typeof parsed.command !== "string" || !parsed.command) {
+          return JSON.stringify({ ok: false, error: "missing required string argument 'command'" });
+        }
         const timeoutMs =
           typeof parsed.timeout_ms === "number" ? parsed.timeout_ms : 30_000;
-        const res = await this.exec(command, timeoutMs);
+        const res = await this.exec(parsed.command, timeoutMs);
         return JSON.stringify(res);
       }
       if (name === "shell_branch") {
-        const res = await this.branch(String(parsed.name ?? ""));
+        if (typeof parsed.name !== "string" || !parsed.name) {
+          return JSON.stringify({ ok: false, error: "missing required string argument 'name'" });
+        }
+        const res = await this.branch(parsed.name);
         return JSON.stringify({ ok: true, branch: res });
       }
       if (name === "shell_checkout") {
-        const res = await this.checkout(String(parsed.name ?? ""));
+        if (typeof parsed.name !== "string" || !parsed.name) {
+          return JSON.stringify({ ok: false, error: "missing required string argument 'name'" });
+        }
+        const res = await this.checkout(parsed.name);
         return JSON.stringify({ ok: true, branch: res });
       }
       if (name === "shell_services") {
@@ -1121,6 +1132,19 @@ export class VersShell {
       return JSON.stringify({ ok: false, error: msg });
     }
   }
+}
+
+// Attach Symbol.asyncDispose at runtime when the host runtime supports Explicit Resource
+// Management, without referencing ESNext.Disposable in the emitted ES2022 .d.ts files.
+const _asyncDisposeSym = (Symbol as { asyncDispose?: symbol }).asyncDispose;
+if (typeof _asyncDisposeSym === "symbol") {
+  Object.defineProperty(VersShell.prototype, _asyncDisposeSym, {
+    value: function (this: VersShell): Promise<void> {
+      return this.close();
+    },
+    configurable: true,
+    writable: true,
+  });
 }
 
 /**

@@ -8,16 +8,297 @@ Wake-on-TCP disaggregated service inspection, and OpenAI tool-calling helpers.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import http.client
 import json
 import os
 import queue
 import socket
+import ssl
 import threading
 import time
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import urllib.error
 import urllib.parse
 import urllib.request
+
+
+_DEFAULT_SSL_CONTEXT = ssl.create_default_context()
+
+
+def _parse_http_error_message(raw_body: bytes, fallback: str) -> str:
+    err_body = raw_body.decode("utf-8", errors="replace")
+    try:
+        parsed = json.loads(err_body)
+        if isinstance(parsed, dict) and parsed.get("error"):
+            return str(parsed["error"])
+    except Exception:
+        pass
+    return err_body or fallback
+
+
+def _has_proxy_env(scheme: str, host: str) -> bool:
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return False
+    return bool(
+        os.environ.get(f"{scheme}_proxy")
+        or os.environ.get(f"{scheme.upper()}_PROXY")
+        or os.environ.get("all_proxy")
+        or os.environ.get("ALL_PROXY")
+    )
+
+
+class _KeepAliveHttpPool:
+    """Thread-safe zero-dependency HTTP/1.1 keep-alive pool using stdlib `http.client`."""
+
+    def __init__(self, max_per_origin: int = 16) -> None:
+        self._max_per_origin = max_per_origin
+        self._lock = threading.Lock()
+        self._pools: Dict[Tuple[str, str, int], List[http.client.HTTPConnection]] = {}
+
+    def _acquire(
+        self, scheme: str, host: str, port: int, timeout: float
+    ) -> Tuple[http.client.HTTPConnection, bool]:
+        key = (scheme, host, port)
+        with self._lock:
+            bucket = self._pools.get(key)
+            if bucket:
+                conn = bucket.pop()
+                conn.timeout = timeout
+                if conn.sock is not None:
+                    try:
+                        conn.sock.settimeout(timeout)
+                    except OSError:
+                        pass
+                return conn, True
+        if scheme == "https":
+            return (
+                http.client.HTTPSConnection(
+                    host, port, timeout=timeout, context=_DEFAULT_SSL_CONTEXT
+                ),
+                False,
+            )
+        return http.client.HTTPConnection(host, port, timeout=timeout), False
+
+    def _release(
+        self, scheme: str, host: str, port: int, conn: http.client.HTTPConnection
+    ) -> None:
+        key = (scheme, host, port)
+        with self._lock:
+            bucket = self._pools.setdefault(key, [])
+            if len(bucket) < self._max_per_origin:
+                bucket.append(conn)
+                return
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _split_base_url(base_url: str, path: str) -> Tuple[str, str, int, str]:
+        parsed = urllib.parse.urlsplit(base_url)
+        scheme = (parsed.scheme or "http").lower()
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if scheme == "https" else 80)
+        prefix = parsed.path.rstrip("/")
+        req_target = f"{prefix}{path}" if prefix else path
+        if not req_target.startswith("/"):
+            req_target = "/" + req_target
+        return scheme, host, port, req_target
+
+    def request_bytes(
+        self,
+        base_url: str,
+        method: str,
+        path: str,
+        *,
+        headers: Optional[Dict[str, str]] = None,
+        body: Optional[bytes] = None,
+        timeout: float = 60.0,
+    ) -> bytes:
+        scheme, host, port, target = self._split_base_url(base_url, path)
+        req_headers = dict(headers or {})
+        if _has_proxy_env(scheme, host):
+            return self._urllib_bytes(f"{base_url}{path}", method, path, req_headers, body, timeout)
+
+        req_headers.setdefault("Connection", "keep-alive")
+        for attempt in range(2):
+            conn, reused = self._acquire(scheme, host, port, timeout)
+            try:
+                conn.request(method, target, body=body, headers=req_headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                status = resp.status
+                reason = resp.reason
+                will_close = resp.will_close
+            except (
+                http.client.RemoteDisconnected,
+                http.client.BadStatusLine,
+                ConnectionResetError,
+                BrokenPipeError,
+            ) as exc:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if reused and attempt == 0:
+                    continue
+                raise VersShellError(
+                    f"HTTP connection error for {method} {base_url}{path}: {exc}"
+                ) from exc
+            except (http.client.HTTPException, OSError, ssl.SSLError) as exc:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                raise VersShellError(
+                    f"HTTP connection error for {method} {base_url}{path}: {exc}"
+                ) from exc
+
+            if will_close:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            else:
+                self._release(scheme, host, port, conn)
+
+            if status >= 400:
+                msg = _parse_http_error_message(raw, f"HTTP {status} {reason}")
+                raise VersShellError(
+                    f"HTTP {status} {method} {path}: {msg}", status_code=status
+                )
+            return raw
+
+        raise VersShellError(f"HTTP connection error for {method} {base_url}{path}")
+
+    def stream_lines(
+        self,
+        base_url: str,
+        method: str,
+        path: str,
+        *,
+        headers: Optional[Dict[str, str]] = None,
+        body: Optional[bytes] = None,
+        timeout: float = 60.0,
+        on_line: Callable[[bytes], None],
+    ) -> None:
+        scheme, host, port, target = self._split_base_url(base_url, path)
+        req_headers = dict(headers or {})
+        if _has_proxy_env(scheme, host):
+            req = urllib.request.Request(
+                f"{base_url}{path}", data=body, headers=req_headers, method=method
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    for raw_line in resp:
+                        on_line(raw_line)
+                return
+            except urllib.error.HTTPError as exc:
+                msg = _parse_http_error_message(exc.read(), str(exc))
+                raise VersShellError(
+                    f"HTTP {exc.code} {method} {path}: {msg}", status_code=exc.code
+                ) from exc
+            except urllib.error.URLError as exc:
+                raise VersShellError(
+                    f"HTTP connection error for {method} {base_url}{path}: {exc}"
+                ) from exc
+
+        req_headers.setdefault("Connection", "keep-alive")
+        for attempt in range(2):
+            conn, reused = self._acquire(scheme, host, port, timeout)
+            try:
+                conn.request(method, target, body=body, headers=req_headers)
+                resp = conn.getresponse()
+            except (
+                http.client.RemoteDisconnected,
+                http.client.BadStatusLine,
+                ConnectionResetError,
+                BrokenPipeError,
+            ) as exc:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if reused and attempt == 0:
+                    continue
+                raise VersShellError(
+                    f"HTTP connection error for {method} {base_url}{path}: {exc}"
+                ) from exc
+            except (http.client.HTTPException, OSError, ssl.SSLError) as exc:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                raise VersShellError(
+                    f"HTTP connection error for {method} {base_url}{path}: {exc}"
+                ) from exc
+
+            if resp.status >= 400:
+                raw_err = resp.read()
+                status = resp.status
+                reason = resp.reason
+                if resp.will_close:
+                    conn.close()
+                else:
+                    self._release(scheme, host, port, conn)
+                msg = _parse_http_error_message(raw_err, f"HTTP {status} {reason}")
+                raise VersShellError(
+                    f"HTTP {status} {method} {path}: {msg}", status_code=status
+                )
+
+            try:
+                while True:
+                    raw_line = resp.readline()
+                    if not raw_line:
+                        break
+                    on_line(raw_line)
+            except (http.client.HTTPException, OSError, ssl.SSLError) as exc:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                raise VersShellError(
+                    f"HTTP stream error for {method} {base_url}{path}: {exc}"
+                ) from exc
+            except Exception:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                raise
+
+            if resp.will_close:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            else:
+                self._release(scheme, host, port, conn)
+            return
+
+    @staticmethod
+    def _urllib_bytes(
+        url: str,
+        method: str,
+        path: str,
+        headers: Dict[str, str],
+        body: Optional[bytes],
+        timeout: float,
+    ) -> bytes:
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            msg = _parse_http_error_message(exc.read(), str(exc))
+            raise VersShellError(
+                f"HTTP {exc.code} {method} {path}: {msg}", status_code=exc.code
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise VersShellError(f"HTTP connection error for {method} {url}: {exc}") from exc
+
+
+_HTTP_POOL = _KeepAliveHttpPool()
 
 
 DEFAULT_BASE_URL = "https://burst.vers.sh"
@@ -54,9 +335,14 @@ class ExecResult:
     llm_suspended_us: int = 0
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
 
-    def raise_for_error(self) -> "ExecResult":
+    def raise_for_error(self, *, check_exit_code: bool = True) -> "ExecResult":
+        """Raise `VersShellError` on execution failure or (by default) non-zero `exit_code`."""
         if not self.ok:
             raise VersShellError(self.error or "command execution failed")
+        if check_exit_code and self.exit_code != 0:
+            snippet = self.output.strip()
+            detail = f": {snippet[:200]}" if snippet else ""
+            raise VersShellError(f"command exited with status {self.exit_code}{detail}")
         return self
 
     def to_dict(self) -> Dict[str, Any]:
@@ -385,7 +671,6 @@ class _HttpTransport:
         body: Optional[Dict[str, Any]] = None,
         timeout: Optional[float] = None,
     ) -> Dict[str, Any]:
-        url = f"{self._base_url}{path}"
         data: Optional[bytes] = None
         headers = {"Accept": "application/json"}
         if self._api_key:
@@ -393,26 +678,13 @@ class _HttpTransport:
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
         eff_timeout = self._timeout if timeout is None else timeout
-        try:
-            with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
-                raw = resp.read()
-                if not raw:
-                    return {"ok": True}
-                return json.loads(raw.decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            try:
-                parsed = json.loads(err_body)
-                msg = parsed.get("error", err_body)
-            except Exception:
-                msg = err_body or str(exc)
-            raise VersShellError(
-                f"HTTP {exc.code} {method} {path}: {msg}", status_code=exc.code
-            ) from exc
-        except urllib.error.URLError as exc:
-            raise VersShellError(f"HTTP connection error for {method} {url}: {exc}") from exc
+        raw = _HTTP_POOL.request_bytes(
+            self._base_url, method, path, headers=headers, body=data, timeout=eff_timeout
+        )
+        if not raw:
+            return {"ok": True}
+        return json.loads(raw.decode("utf-8"))
 
     def session_path(self, suffix: str = "") -> str:
         sid = urllib.parse.quote(self.session_id, safe="")
@@ -485,22 +757,10 @@ class VersShell:
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(f"{url}{path}", data=data, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read()
-                return json.loads(raw.decode("utf-8")) if raw else {"ok": True}
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            try:
-                msg = json.loads(err_body).get("error", err_body)
-            except Exception:
-                msg = err_body or str(exc)
-            raise VersShellError(
-                f"HTTP {exc.code} {method} {path}: {msg}", status_code=exc.code
-            ) from exc
-        except urllib.error.URLError as exc:
-            raise VersShellError(f"HTTP connection error for {method} {url}{path}: {exc}") from exc
+        raw = _HTTP_POOL.request_bytes(
+            url, method, path, headers=headers, body=data, timeout=timeout
+        )
+        return json.loads(raw.decode("utf-8")) if raw else {"ok": True}
 
     @staticmethod
     def http_healthz(base_url: str, *, timeout: float = 5.0) -> Dict[str, Any]:
@@ -689,7 +949,7 @@ class VersShell:
                 on_stdout(res.output)
             return res
         wait_secs = max(self._transport._timeout, (timeout_ms / 1000.0) + 10.0)
-        url = f"{self._transport._base_url}{self._transport.session_path('/exec/stream')}"
+        req_path = self._transport.session_path("/exec/stream")
         headers = {
             "Accept": "application/x-ndjson",
             "Content-Type": "application/json",
@@ -700,34 +960,31 @@ class VersShell:
         if env:
             body["env"] = dict(env)
         payload = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
         final_reply: Dict[str, Any] = {"ok": False, "error": "stream ended without exit event"}
-        try:
-            with urllib.request.urlopen(req, timeout=wait_secs) as resp:
-                for raw_line in resp:
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line:
-                        continue
-                    ev = json.loads(line)
-                    kind = ev.get("type")
-                    if kind == "stdout" and on_stdout:
-                        on_stdout(str(ev.get("data", "")))
-                    elif kind == "stderr" and on_stderr:
-                        on_stderr(str(ev.get("data", "")))
-                    elif kind == "exit":
-                        final_reply = ev
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            try:
-                msg = json.loads(err_body).get("error", err_body)
-            except Exception:
-                msg = err_body or str(exc)
-            raise VersShellError(
-                f"HTTP {exc.code} POST {self._transport.session_path('/exec/stream')}: {msg}",
-                status_code=exc.code,
-            ) from exc
-        except urllib.error.URLError as exc:
-            raise VersShellError(f"HTTP connection error for POST {url}: {exc}") from exc
+
+        def _handle_line(raw_line: bytes) -> None:
+            nonlocal final_reply
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line:
+                return
+            ev = json.loads(line)
+            kind = ev.get("type")
+            if kind == "stdout" and on_stdout:
+                on_stdout(str(ev.get("data", "")))
+            elif kind == "stderr" and on_stderr:
+                on_stderr(str(ev.get("data", "")))
+            elif kind == "exit":
+                final_reply = ev
+
+        _HTTP_POOL.stream_lines(
+            self._transport._base_url,
+            "POST",
+            req_path,
+            headers=headers,
+            body=payload,
+            timeout=wait_secs,
+            on_line=_handle_line,
+        )
         result = ExecResult.from_reply(final_reply, default_cwd=self.cwd)
         self.cwd = result.cwd
         return result
@@ -739,25 +996,18 @@ class VersShell:
         raw = data.encode("utf-8") if isinstance(data, str) else data
         q = urllib.parse.quote(path, safe="/")
         req_path = f"{self._transport.session_path('/files')}?path={q}"
-        url = f"{self._transport._base_url}{req_path}"
         headers = {"Content-Type": "application/octet-stream"}
         if self._transport._api_key:
             headers["Authorization"] = f"Bearer {self._transport._api_key}"
-        req = urllib.request.Request(url, data=raw, headers=headers, method="PUT")
-        try:
-            with urllib.request.urlopen(req, timeout=self._transport._timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            try:
-                msg = json.loads(err_body).get("error", err_body)
-            except Exception:
-                msg = err_body or str(exc)
-            raise VersShellError(
-                f"HTTP {exc.code} PUT {req_path}: {msg}", status_code=exc.code
-            ) from exc
-        except urllib.error.URLError as exc:
-            raise VersShellError(f"HTTP connection error for PUT {url}: {exc}") from exc
+        resp_raw = _HTTP_POOL.request_bytes(
+            self._transport._base_url,
+            "PUT",
+            req_path,
+            headers=headers,
+            body=raw,
+            timeout=self._transport._timeout,
+        )
+        return json.loads(resp_raw.decode("utf-8")) if resp_raw else {"ok": True}
 
     def read_file(self, path: str) -> bytes:
         """Read raw bytes from `/work` (CoW overlay or attached vers-fs disk)."""
@@ -765,25 +1015,16 @@ class VersShell:
             raise VersShellError("read_file requires HTTP transport")
         q = urllib.parse.quote(path, safe="/")
         req_path = f"{self._transport.session_path('/files')}?path={q}"
-        url = f"{self._transport._base_url}{req_path}"
         headers: Dict[str, str] = {}
         if self._transport._api_key:
             headers["Authorization"] = f"Bearer {self._transport._api_key}"
-        req = urllib.request.Request(url, headers=headers, method="GET")
-        try:
-            with urllib.request.urlopen(req, timeout=self._transport._timeout) as resp:
-                return resp.read()
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            try:
-                msg = json.loads(err_body).get("error", err_body)
-            except Exception:
-                msg = err_body or str(exc)
-            raise VersShellError(
-                f"HTTP {exc.code} GET {req_path}: {msg}", status_code=exc.code
-            ) from exc
-        except urllib.error.URLError as exc:
-            raise VersShellError(f"HTTP connection error for GET {url}: {exc}") from exc
+        return _HTTP_POOL.request_bytes(
+            self._transport._base_url,
+            "GET",
+            req_path,
+            headers=headers,
+            timeout=self._transport._timeout,
+        )
 
     def interrupt(self) -> bool:
         if isinstance(self._transport, _SocketTransport):
@@ -981,26 +1222,48 @@ class VersShell:
         self, name: str, arguments: Union[str, Dict[str, Any], None] = None
     ) -> str:
         """Execute an OpenAI tool call and return a JSON string suitable for a tool message."""
-        if arguments is None:
-            args: Dict[str, Any] = {}
-        elif isinstance(arguments, str):
-            args = json.loads(arguments) if arguments.strip() else {}
-        elif isinstance(arguments, dict):
-            args = arguments
-        else:
-            raise VersShellError(f"unsupported tool arguments type: {type(arguments).__name__}")
-
         try:
+            if arguments is None:
+                args: Dict[str, Any] = {}
+            elif isinstance(arguments, str):
+                decoded = json.loads(arguments) if arguments.strip() else {}
+                if not isinstance(decoded, dict):
+                    return json.dumps({"ok": False, "error": "tool arguments must be a JSON object"})
+                args = decoded
+            elif isinstance(arguments, dict):
+                args = arguments
+            else:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": f"unsupported tool arguments type: {type(arguments).__name__}",
+                    }
+                )
+
             if name == "shell_exec":
-                cmd = str(args["command"])
+                cmd = args.get("command")
+                if not isinstance(cmd, str) or not cmd:
+                    return json.dumps(
+                        {"ok": False, "error": "missing required string argument 'command'"}
+                    )
                 timeout_ms = int(args.get("timeout_ms", 30000))
                 res = self.exec(cmd, timeout_ms=timeout_ms)
                 return json.dumps(res.to_dict())
             if name == "shell_branch":
-                res = self.branch(str(args["name"]))
+                bname = args.get("name")
+                if not isinstance(bname, str) or not bname:
+                    return json.dumps(
+                        {"ok": False, "error": "missing required string argument 'name'"}
+                    )
+                res = self.branch(bname)
                 return json.dumps({"ok": True, "branch": res.to_dict()})
             if name == "shell_checkout":
-                res = self.checkout(str(args["name"]))
+                bname = args.get("name")
+                if not isinstance(bname, str) or not bname:
+                    return json.dumps(
+                        {"ok": False, "error": "missing required string argument 'name'"}
+                    )
+                res = self.checkout(bname)
                 return json.dumps({"ok": True, "branch": res.to_dict()})
             if name == "shell_services":
                 svcs = [s.to_dict() for s in self.services()]

@@ -37,13 +37,6 @@ try {
 }
 ```
 
-With TypeScript 5.2+ explicit resource management:
-
-```ts
-await using sh = await burst.session();
-const res = await sh.exec("uname -a");
-```
-
 ## Custom OCI Images
 
 Pull any Linux `amd64` OCI image into your tenant template catalog and boot sessions from it:

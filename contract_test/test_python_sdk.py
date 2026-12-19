@@ -107,10 +107,25 @@ def main() -> None:
         undone = sh.undo()
         assert undone.reverted is True
 
-        # OpenAI tool call helper
+        # OpenAI tool call helper (valid + invalid args)
         assert len(sh.openai_tools()) == 4
         tool_out = sh.handle_tool_call("shell_exec", {"command": "tool-test"})
         assert "ran:tool-test" in tool_out
+        bad_json_out = sh.handle_tool_call("shell_exec", "{not-json")
+        assert '"ok": false' in bad_json_out
+        missing_arg_out = sh.handle_tool_call("shell_exec", {})
+        assert '"ok": false' in missing_arg_out
+
+        # raise_for_error checks non-zero exit_code by default
+        from vers_burst import ExecResult
+
+        nonzero = ExecResult(ok=True, cwd="/work", exit_code=7, output="boom")
+        assert nonzero.raise_for_error(check_exit_code=False) is nonzero
+        try:
+            nonzero.raise_for_error()
+            raise AssertionError("expected VersShellError on non-zero exit_code")
+        except BurstError as exc:
+            assert "status 7" in str(exc), exc
 
     # Session closed on context exit
     assert not any(s["session_id"] == "py-contract-1" for s in burst.list_sessions())

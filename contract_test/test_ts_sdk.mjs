@@ -16,11 +16,12 @@ async function main() {
   assert.equal(burst.baseUrl, BASE_URL);
   assert.equal(burst.apiKey, API_KEY);
 
-  // 1. Healthz (router format normalized to ok: true)
+  // 1. Healthz (router format normalized to ok: true; active_sessions NOT fabricated as 0)
   const hz = await burst.healthz();
   assert.equal(hz.ok, true);
   assert.equal(hz.status, "ok");
   assert.equal(hz.healthy_backends, 1);
+  assert.equal(hz.active_sessions, undefined);
 
   // 2. Template lifecycle with async building -> ready polling
   const tmpl = await burst.ingestTemplate({
@@ -107,10 +108,14 @@ async function main() {
     const undone = await sh.undo();
     assert.equal(undone.reverted, true);
 
-    // OpenAI tool call helper
+    // OpenAI tool call helper (valid + invalid args)
     assert.equal(sh.openAITools().length, 4);
     const toolOut = await sh.handleToolCall("shell_exec", { command: "tool-test" });
     assert.ok(toolOut.includes("ran:tool-test"));
+    const badJson = JSON.parse(await sh.handleToolCall("shell_exec", "{not-json"));
+    assert.equal(badJson.ok, false);
+    const missingArg = JSON.parse(await sh.handleToolCall("shell_exec", {}));
+    assert.equal(missingArg.ok, false);
   } finally {
     await sh.close();
   }
