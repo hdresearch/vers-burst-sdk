@@ -86,6 +86,11 @@ try {
 }
 ```
 
+> **Tips for agents & automation:**
+> - `ExecResult.ok` indicates the VM ran the command; check `res.exit_code === 0` or wrap with `assertExecOk(res)` (which throws `BurstError` on non-zero exit codes).
+> - Relative paths in `readFile()` / `writeFile()` are always rooted at `/work` (independent of `cd` inside shell commands).
+> - Prefer `readFile()` (zero history checkpoints) or explicit `branch()`/`checkout()` for deterministic rollback; shell inspection commands like `exec("cat ...")` advance undo history.
+
 ## Self-Hosted `vers-vmm`
 
 Point `Burst` at your own router or `vers-vmm shell --http` endpoint, or connect over a local Unix socket in Node:

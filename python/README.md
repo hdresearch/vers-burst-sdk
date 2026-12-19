@@ -76,6 +76,11 @@ with burst.session() as sh:
     assert sh.read_file("state.txt") == b"v1\n"
 ```
 
+> **Tips for agents & automation:**
+> - `ExecResult.ok` indicates the VM ran the command; check `res.exit_code == 0` or call `res.raise_for_error()` (which raises `BurstError` on non-zero exit codes).
+> - Relative paths in `read_file()` / `write_file()` are always rooted at `/work` (independent of `cd` inside shell commands).
+> - Prefer `read_file()` (zero history checkpoints) or explicit `branch()`/`checkout()` for deterministic rollback; shell inspection commands like `exec("cat ...")` advance undo history.
+
 ## Self-Hosted `vers-vmm`
 
 Point `Burst` at your own router or `vers-vmm shell --http` endpoint, or connect directly over a Unix domain socket:

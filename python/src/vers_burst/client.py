@@ -12,6 +12,7 @@ import http.client
 import json
 import os
 import queue
+import select
 import socket
 import ssl
 import threading
@@ -55,21 +56,47 @@ class _KeepAliveHttpPool:
         self._lock = threading.Lock()
         self._pools: Dict[Tuple[str, str, int], List[http.client.HTTPConnection]] = {}
 
+    @staticmethod
+    def _is_socket_stale(conn: http.client.HTTPConnection) -> bool:
+        """Return True if a pooled idle socket has already been closed/EOF by the peer."""
+        sock = conn.sock
+        if sock is None:
+            return True
+        try:
+            readable, _, _ = select.select([sock], [], [], 0.0)
+            return bool(readable)
+        except (OSError, ValueError):
+            return True
+
     def _acquire(
         self, scheme: str, host: str, port: int, timeout: float
     ) -> Tuple[http.client.HTTPConnection, bool]:
         key = (scheme, host, port)
-        with self._lock:
-            bucket = self._pools.get(key)
-            if bucket:
-                conn = bucket.pop()
-                conn.timeout = timeout
-                if conn.sock is not None:
+        while True:
+            conn: Optional[http.client.HTTPConnection] = None
+            with self._lock:
+                bucket = self._pools.get(key)
+                if bucket:
+                    conn = bucket.pop()
+            if conn is None:
+                break
+            if self._is_socket_stale(conn):
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                continue
+            conn.timeout = timeout
+            if conn.sock is not None:
+                try:
+                    conn.sock.settimeout(timeout)
+                except OSError:
                     try:
-                        conn.sock.settimeout(timeout)
-                    except OSError:
+                        conn.close()
+                    except Exception:
                         pass
-                return conn, True
+                    continue
+            return conn, True
         if scheme == "https":
             return (
                 http.client.HTTPSConnection(
@@ -121,6 +148,7 @@ class _KeepAliveHttpPool:
             return self._urllib_bytes(f"{base_url}{path}", method, path, req_headers, body, timeout)
 
         req_headers.setdefault("Connection", "keep-alive")
+        idempotent = method.upper() in ("GET", "HEAD", "PUT", "DELETE", "OPTIONS")
         for attempt in range(2):
             conn, reused = self._acquire(scheme, host, port, timeout)
             try:
@@ -140,7 +168,7 @@ class _KeepAliveHttpPool:
                     conn.close()
                 except Exception:
                     pass
-                if reused and attempt == 0:
+                if reused and idempotent and attempt == 0:
                     continue
                 raise VersShellError(
                     f"HTTP connection error for {method} {base_url}{path}: {exc}"
@@ -204,6 +232,7 @@ class _KeepAliveHttpPool:
                 ) from exc
 
         req_headers.setdefault("Connection", "keep-alive")
+        idempotent = method.upper() in ("GET", "HEAD", "PUT", "DELETE", "OPTIONS")
         for attempt in range(2):
             conn, reused = self._acquire(scheme, host, port, timeout)
             try:
@@ -219,7 +248,7 @@ class _KeepAliveHttpPool:
                     conn.close()
                 except Exception:
                     pass
-                if reused and attempt == 0:
+                if reused and idempotent and attempt == 0:
                     continue
                 raise VersShellError(
                     f"HTTP connection error for {method} {base_url}{path}: {exc}"
@@ -1246,8 +1275,12 @@ class VersShell:
                     return json.dumps(
                         {"ok": False, "error": "missing required string argument 'command'"}
                     )
-                timeout_ms = int(args.get("timeout_ms", 30000))
-                res = self.exec(cmd, timeout_ms=timeout_ms)
+                raw_timeout = args.get("timeout_ms", 30000)
+                if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout <= 0:
+                    return json.dumps(
+                        {"ok": False, "error": "invalid 'timeout_ms': expected positive integer"}
+                    )
+                res = self.exec(cmd, timeout_ms=raw_timeout)
                 return json.dumps(res.to_dict())
             if name == "shell_branch":
                 bname = args.get("name")

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { Burst, BurstError, VersShell, VersShellError } from "../ts/dist/esm/index.js";
+import { Burst, BurstError, VersShell, VersShellError, assertExecOk } from "../ts/dist/esm/index.js";
 
 const BASE_URL = process.env.MOCK_BURST_URL;
 assert.ok(BASE_URL, "MOCK_BURST_URL must be set");
@@ -48,10 +48,21 @@ async function main() {
     assert.equal(sh.sessionId, "ts-contract-1");
     assert.ok((await burst.listSessions()).some((s) => s.session_id === "ts-contract-1"));
 
-    const res = await sh.exec("echo hi");
+    const res = assertExecOk(await sh.exec("echo hi"));
     assert.equal(res.ok, true);
     assert.equal(res.exit_code, 0);
+    assert.equal(typeof res.activation_epoch, "number");
+    assert.equal(typeof res.wal_sync_us, "number");
     assert.ok(res.output.includes("ran:echo hi|tmpl=node22|env=bar"));
+
+    assert.throws(
+      () => assertExecOk({ ...res, exit_code: 7, output: "boom" }),
+      (err) => err instanceof BurstError && err.message.includes("status 7")
+    );
+    assert.equal(
+      assertExecOk({ ...res, exit_code: 7 }, { checkExitCode: false }).exit_code,
+      7
+    );
 
     // Streaming NDJSON
     const stdoutChunks = [];
@@ -116,6 +127,10 @@ async function main() {
     assert.equal(badJson.ok, false);
     const missingArg = JSON.parse(await sh.handleToolCall("shell_exec", {}));
     assert.equal(missingArg.ok, false);
+    const badTimeout = JSON.parse(
+      await sh.handleToolCall("shell_exec", { command: "echo nope", timeout_ms: "bad" })
+    );
+    assert.equal(badTimeout.ok, false);
   } finally {
     await sh.close();
   }

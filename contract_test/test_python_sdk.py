@@ -115,6 +115,10 @@ def main() -> None:
         assert '"ok": false' in bad_json_out
         missing_arg_out = sh.handle_tool_call("shell_exec", {})
         assert '"ok": false' in missing_arg_out
+        bad_timeout_out = sh.handle_tool_call(
+            "shell_exec", {"command": "echo nope", "timeout_ms": "bad"}
+        )
+        assert '"ok": false' in bad_timeout_out
 
         # raise_for_error checks non-zero exit_code by default
         from vers_burst import ExecResult

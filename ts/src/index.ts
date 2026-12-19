@@ -37,12 +37,64 @@ export interface ExecResult {
   summon_us: number;
   exec_us: number;
   vanish_us: number;
+  wal_sync_us: number;
+  activation_epoch: number;
   disk_delta_kib: number;
   ram_delta_kib: number;
   transition: string | null;
   mode_label: string;
   llm_suspend_count: number;
   llm_suspended_us: number;
+}
+
+export interface AssertExecOkOptions {
+  /** Also throw when `exit_code !== 0` (default: `true`). */
+  checkExitCode?: boolean;
+}
+
+/**
+ * Assert that an `ExecResult` succeeded (and, by default, exited with code 0),
+ * throwing `VersShellError` otherwise.
+ */
+export function assertExecOk(res: ExecResult, options?: AssertExecOkOptions): ExecResult {
+  if (!res.ok) {
+    throw new VersShellError(res.error ?? "command execution failed");
+  }
+  const checkExit = options?.checkExitCode ?? true;
+  if (checkExit && res.exit_code !== 0) {
+    const snippet = res.output.trim();
+    const detail = snippet ? `: ${snippet.slice(0, 200)}` : "";
+    throw new VersShellError(`command exited with status ${res.exit_code}${detail}`);
+  }
+  return res;
+}
+
+export interface WriteFileResult {
+  ok: boolean;
+  path: string;
+  bytes: number;
+  vms_summoned?: number;
+}
+
+export interface ParkResult {
+  ok: boolean;
+  parked: boolean;
+  elapsed_us: number;
+  vms_alive: number;
+}
+
+export interface SessionSummary {
+  session_id: string;
+  template?: string;
+  cwd?: string;
+  mode?: string;
+  owner?: string;
+  [key: string]: unknown;
+}
+
+export interface DeleteSessionResult {
+  ok: boolean;
+  deleted?: string;
 }
 
 export interface ConnectHttpOptions {
@@ -638,13 +690,10 @@ export class VersShell {
     };
   }
 
-  static async listSessions(
-    baseUrl: string,
-    apiKey?: string
-  ): Promise<Array<Record<string, unknown>>> {
+  static async listSessions(baseUrl: string, apiKey?: string): Promise<SessionSummary[]> {
     const url = HttpTransport.normalizeBaseUrl(baseUrl);
     const data = await HttpTransport.fetchJson(url, "GET", "/v1/sessions", undefined, apiKey);
-    return Array.isArray(data.sessions) ? (data.sessions as Array<Record<string, unknown>>) : [];
+    return Array.isArray(data.sessions) ? (data.sessions as SessionSummary[]) : [];
   }
 
   async close(): Promise<void> {
@@ -666,6 +715,8 @@ export class VersShell {
         summon_us: 0,
         exec_us: 0,
         vanish_us: 0,
+        wal_sync_us: 0,
+        activation_epoch: 0,
         disk_delta_kib: 0,
         ram_delta_kib: 0,
         transition: null,
@@ -684,6 +735,8 @@ export class VersShell {
       summon_us: Number(res.summon_us ?? 0),
       exec_us: Number(res.exec_us ?? 0),
       vanish_us: Number(res.vanish_us ?? 0),
+      wal_sync_us: Number(res.wal_sync_us ?? 0),
+      activation_epoch: Number(res.activation_epoch ?? 0),
       disk_delta_kib: Number(res.disk_delta_kib ?? 0),
       ram_delta_kib: Number(res.ram_delta_kib ?? 0),
       transition: typeof res.transition === "string" ? res.transition : null,
@@ -747,6 +800,8 @@ export class VersShell {
       summon_us: Number(res.summon_us ?? 0),
       exec_us: Number(res.exec_us ?? 0),
       vanish_us: Number(res.vanish_us ?? 0),
+      wal_sync_us: Number(res.wal_sync_us ?? 0),
+      activation_epoch: Number(res.activation_epoch ?? 0),
       disk_delta_kib: Number(res.disk_delta_kib ?? 0),
       ram_delta_kib: Number(res.ram_delta_kib ?? 0),
       transition: typeof res.transition === "string" ? res.transition : null,
@@ -792,6 +847,8 @@ export class VersShell {
         summon_us: 0,
         exec_us: 0,
         vanish_us: 0,
+        wal_sync_us: 0,
+        activation_epoch: 0,
         disk_delta_kib: 0,
         ram_delta_kib: 0,
         transition: null,
@@ -810,6 +867,8 @@ export class VersShell {
       summon_us: Number(res.summon_us ?? 0),
       exec_us: Number(res.exec_us ?? 0),
       vanish_us: Number(res.vanish_us ?? 0),
+      wal_sync_us: Number(res.wal_sync_us ?? 0),
+      activation_epoch: Number(res.activation_epoch ?? 0),
       disk_delta_kib: Number(res.disk_delta_kib ?? 0),
       ram_delta_kib: Number(res.ram_delta_kib ?? 0),
       transition: typeof res.transition === "string" ? res.transition : null,
@@ -819,20 +878,26 @@ export class VersShell {
     };
   }
 
-  async park(): Promise<Record<string, unknown>> {
+  async park(): Promise<ParkResult> {
     if (!(this.transport instanceof HttpTransport)) {
       throw new VersShellError("park() is only supported over HTTP transport");
     }
-    return HttpTransport.fetchJson(
+    const data = await HttpTransport.fetchJson(
       this.transport.baseUrl,
       "POST",
       `/v1/sessions/${encodeURIComponent(this.sessionId)}/park`,
       {},
       this.transport.apiKey
     );
+    return {
+      ok: Boolean(data.ok),
+      parked: Boolean(data.parked),
+      elapsed_us: Number(data.elapsed_us ?? 0),
+      vms_alive: Number(data.vms_alive ?? 0),
+    };
   }
 
-  async writeFile(path: string, data: string | Uint8Array): Promise<Record<string, unknown>> {
+  async writeFile(path: string, data: string | Uint8Array): Promise<WriteFileResult> {
     if (!(this.transport instanceof HttpTransport)) {
       throw new VersShellError("writeFile requires HTTP transport");
     }
@@ -857,7 +922,12 @@ export class VersShell {
       const msg = typeof parsed.error === "string" ? parsed.error : `HTTP ${resp.status}`;
       throw new VersShellError(`HTTP ${resp.status} writeFile failed: ${msg}`, resp.status);
     }
-    return parsed;
+    return {
+      ok: Boolean(parsed.ok ?? true),
+      path: String(parsed.path ?? path),
+      bytes: Number(parsed.bytes ?? (typeof data === "string" ? new TextEncoder().encode(data).length : data.byteLength)),
+      ...(typeof parsed.vms_summoned === "number" ? { vms_summoned: parsed.vms_summoned } : {}),
+    };
   }
 
   async readFile(path: string): Promise<Uint8Array> {
@@ -1103,8 +1173,20 @@ export class VersShell {
         if (typeof parsed.command !== "string" || !parsed.command) {
           return JSON.stringify({ ok: false, error: "missing required string argument 'command'" });
         }
-        const timeoutMs =
-          typeof parsed.timeout_ms === "number" ? parsed.timeout_ms : 30_000;
+        let timeoutMs = 30_000;
+        if (parsed.timeout_ms !== undefined) {
+          if (
+            typeof parsed.timeout_ms !== "number" ||
+            !Number.isInteger(parsed.timeout_ms) ||
+            parsed.timeout_ms <= 0
+          ) {
+            return JSON.stringify({
+              ok: false,
+              error: "invalid 'timeout_ms': expected positive integer",
+            });
+          }
+          timeoutMs = parsed.timeout_ms;
+        }
         const res = await this.exec(parsed.command, timeoutMs);
         return JSON.stringify(res);
       }
@@ -1176,18 +1258,22 @@ export class Burst {
     });
   }
 
-  listSessions(): Promise<Array<Record<string, unknown>>> {
+  listSessions(): Promise<SessionSummary[]> {
     return VersShell.listSessions(this.baseUrl, this.apiKey);
   }
 
-  deleteSession(sessionId: string): Promise<Record<string, unknown>> {
-    return HttpTransport.fetchJson(
+  async deleteSession(sessionId: string): Promise<DeleteSessionResult> {
+    const data = await HttpTransport.fetchJson(
       this.baseUrl,
       "DELETE",
       `/v1/sessions/${encodeURIComponent(sessionId)}`,
       undefined,
       this.apiKey
     );
+    return {
+      ok: Boolean(data.ok ?? true),
+      ...(typeof data.deleted === "string" ? { deleted: data.deleted } : {}),
+    };
   }
 
   listTemplates(): Promise<TemplateRecord[]> {
