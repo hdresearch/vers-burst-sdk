@@ -7,7 +7,7 @@
   "homepage": "https://burst.vers.sh",
   "repository": {
     "type": "git",
-    "url": "https://github.com/hdresearch/vers-burst-sdk.git",
+    "url": "git+https://github.com/hdresearch/vers-burst-sdk.git",
     "directory": "ts"
   },
   "bugs": {
