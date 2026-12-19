@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract-tests:
+    name: Build & Shared Contract Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify Python and TypeScript versions match
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, tomllib
+
+          py_ver = tomllib.loads(pathlib.Path("python/pyproject.toml").read_text())["project"]["version"]
+          ts_ver = json.loads(pathlib.Path("ts/package.json").read_text())["version"]
+          init_txt = pathlib.Path("python/src/vers_burst/__init__.py").read_text()
+          assert f'__version__ = "{py_ver}"' in init_txt, f"__init__.py version mismatch (expected {py_ver})"
+          assert py_ver == ts_ver, f"SDK version mismatch: python={py_ver} ts={ts_ver}"
+          print(f"Verified SDK versions match: {py_ver}")
+          PY
+
+      - name: Build Python vers-burst wheel and sdist
+        run: |
+          python3 -m pip install --upgrade build twine
+          python3 -m build python
+          python3 -m twine check python/dist/*
+          python3 -m pip install --no-deps python/dist/*.whl
+
+      - name: Build TypeScript vers-burst ESM + CJS packages
+        working-directory: ts
+        run: |
+          npm install
+          npm run typecheck
+          npm run build
+          npm pack --dry-run
+
+      - name: Run shared Python + TypeScript HTTP contract tests
+        run: bash contract_test/run.sh

@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vers-burst"
+version = "0.1.0"
+description = "Zero-dependency Python SDK for Vers Burst sub-millisecond KVM microVM sandboxes"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.9"
+authors = [
+    { name = "HDR", email = "support@hdr.is" },
+]
+keywords = ["vers", "burst", "microvm", "sandbox", "kvm", "agents", "code-execution"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://burst.vers.sh"
+Documentation = "https://burst.vers.sh/docs"
+Repository = "https://github.com/hdresearch/vers-burst-sdk"
+Issues = "https://github.com/hdresearch/vers-burst-sdk/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+vers_burst = ["py.typed"]

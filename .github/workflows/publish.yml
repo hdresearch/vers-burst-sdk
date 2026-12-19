@@ -1,0 +1,114 @@
+name: Publish SDKs (PyPI & npm)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build, verify, and run contract tests without publishing"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify versions, build & contract tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify Python and TypeScript versions match (and match tag when tagged)
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, tomllib
+
+          py_ver = tomllib.loads(pathlib.Path("python/pyproject.toml").read_text())["project"]["version"]
+          ts_ver = json.loads(pathlib.Path("ts/package.json").read_text())["version"]
+          init_txt = pathlib.Path("python/src/vers_burst/__init__.py").read_text()
+          assert f'__version__ = "{py_ver}"' in init_txt, f"__init__.py version mismatch (expected {py_ver})"
+          assert py_ver == ts_ver, f"SDK version mismatch: python={py_ver} ts={ts_ver}"
+
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          if ref_name.startswith("v"):
+              tag_ver = ref_name[1:]
+              assert tag_ver == py_ver, f"Tag {ref_name} does not match package version {py_ver}"
+          print(f"Verified SDK versions match: {py_ver}")
+          PY
+
+      - name: Build Python sdist and wheel
+        run: |
+          python3 -m pip install --upgrade build twine
+          python3 -m build python
+          python3 -m twine check python/dist/*
+          python3 -m pip install --no-deps python/dist/*.whl
+
+      - name: Build TypeScript ESM + CJS dist
+        working-directory: ts
+        run: |
+          npm install
+          npm run typecheck
+          npm run build
+          npm pack --dry-run
+
+      - name: Run shared contract test suite
+        run: bash contract_test/run.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: python/dist/
+
+  publish-pypi:
+    name: Publish vers-burst to PyPI
+    needs: [verify]
+    if: github.event_name == 'push' || inputs.dry_run == false
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
+
+      - name: Publish to PyPI via Trusted Publishing (OIDC)
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-npm:
+    name: Publish vers-burst to npm
+    needs: [verify]
+    if: github.event_name == 'push' || inputs.dry_run == false
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Build and publish to npm with provenance
+        working-directory: ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm install
+          npm run build
+          npm publish --provenance --access public

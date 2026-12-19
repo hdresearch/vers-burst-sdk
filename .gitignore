@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.egg-info/
+python/build/
+python/dist/
+ts/dist/
+ts/node_modules/
+ts/package-lock.json
+.DS_Store
