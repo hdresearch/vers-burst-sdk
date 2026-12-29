@@ -1,11 +1,11 @@
 # vers-burst (Python SDK)
 
-Zero-dependency Python 3.9+ SDK for [Vers Burst](https://burst.vers.sh) (`vers-vmm`) sub-millisecond KVM microVM sandboxes.
+Zero-dependency Python 3.9+ SDK for [Vers Burst](https://vers.sh) (`vers-vmm`) sub-millisecond KVM microVM sandboxes.
 
 - **Zero runtime dependencies** — pure Python standard library (`urllib`, `socket`, `json`).
 - **Custom OCI images** — ingest any public or private Docker/OCI image with `ingest_template()` (zero cluster restarts).
 - **Files, streaming & time travel** — binary `read_file`/`write_file`, live NDJSON `exec_stream`, O(1) CoW `branch`/`checkout`/`undo`, out-of-band `interrupt`, and OpenAI function-calling helpers.
-- **Works with Burst Cloud and self-hosted `vers-vmm`** — supports HTTP (`https://burst.vers.sh` or local `--http`) and local Unix sockets (`--socket`).
+- **Works with Burst Cloud and self-hosted `vers-vmm`** — supports HTTP (`https://vers.sh` or local `--http`) and local Unix sockets (`--socket`).
 
 ## Install
 
@@ -15,7 +15,7 @@ pip install vers-burst
 
 ## Quickstart
 
-Export your API key from [burst.vers.sh/console](https://burst.vers.sh/console):
+Export your API key from [vers.sh/console](https://vers.sh/console):
 
 ```bash
 export VERS_API_KEY="vsk_..."
@@ -24,7 +24,7 @@ export VERS_API_KEY="vsk_..."
 ```python
 from vers_burst import Burst
 
-burst = Burst()  # reads VERS_API_KEY and defaults to https://burst.vers.sh
+burst = Burst()  # reads VERS_API_KEY and defaults to https://vers.sh
 
 with burst.session() as sh:
     sh.write_file("hello.py", "print(6 * 7)\n")

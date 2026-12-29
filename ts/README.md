@@ -1,6 +1,6 @@
 # vers-burst (TypeScript / JavaScript SDK)
 
-Zero-dependency TypeScript / JavaScript SDK for [Vers Burst](https://burst.vers.sh) (`vers-vmm`) sub-millisecond KVM microVM sandboxes.
+Zero-dependency TypeScript / JavaScript SDK for [Vers Burst](https://vers.sh) (`vers-vmm`) sub-millisecond KVM microVM sandboxes.
 
 - **Zero runtime dependencies** — uses native `fetch` (works in Node 20+, Bun, Deno, Cloudflare Workers, Vercel Edge, and browsers; `node:net` is loaded lazily only if you use local Unix sockets).
 - **Dual ESM + CommonJS** with full TypeScript declarations.
@@ -15,7 +15,7 @@ npm install vers-burst
 
 ## Quickstart
 
-Export your API key from [burst.vers.sh/console](https://burst.vers.sh/console):
+Export your API key from [vers.sh/console](https://vers.sh/console):
 
 ```bash
 export VERS_API_KEY="vsk_..."
@@ -24,7 +24,7 @@ export VERS_API_KEY="vsk_..."
 ```ts
 import { Burst } from "vers-burst";
 
-const burst = new Burst(); // reads process.env.VERS_API_KEY, defaults to https://burst.vers.sh
+const burst = new Burst(); // reads process.env.VERS_API_KEY, defaults to https://vers.sh
 
 const sh = await burst.session();
 try {

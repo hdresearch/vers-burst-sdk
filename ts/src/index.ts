@@ -9,7 +9,7 @@
 
 import type * as Net from "node:net";
 
-export const DEFAULT_BASE_URL = "https://burst.vers.sh";
+export const DEFAULT_BASE_URL = "https://vers.sh";
 
 function readEnv(name: string): string | undefined {
   const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
@@ -1233,7 +1233,7 @@ if (typeof _asyncDisposeSym === "symbol") {
  * High-level Vers Burst client holding `baseUrl` and `apiKey` defaults.
  *
  * Reads `VERS_API_KEY` and `VERS_BURST_URL` from `process.env` when available,
- * defaulting `baseUrl` to `https://burst.vers.sh`.
+ * defaulting `baseUrl` to `https://vers.sh`.
  */
 export class Burst {
   public readonly baseUrl: string;

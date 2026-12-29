@@ -1,6 +1,6 @@
 # Vers Burst SDKs
 
-Official zero-dependency Python and TypeScript/JavaScript SDKs for [Vers Burst](https://burst.vers.sh) sub-millisecond KVM microVM sandboxes.
+Official zero-dependency Python and TypeScript/JavaScript SDKs for [Vers Burst](https://vers.sh) sub-millisecond KVM microVM sandboxes.
 
 | Language | Package | Directory |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ Official zero-dependency Python and TypeScript/JavaScript SDKs for [Vers Burst](
 - **Zero runtime dependencies** in both Python (`urllib` + `socket`) and TypeScript (native `fetch`, edge-runtime & browser safe).
 - **Custom OCI images** — ingest any public or private Linux `amd64` Docker/OCI image via `ingest_template()` / `ingestTemplate()`.
 - **Files, streaming & time travel** — binary `read_file`/`write_file`, live NDJSON `exec_stream`, O(1) CoW `branch`/`checkout`/`undo`, out-of-band `interrupt`, and OpenAI function-calling helpers.
-- **Burst Cloud & self-hosted** — defaults to `https://burst.vers.sh` with `VERS_API_KEY`, or point `base_url` / `baseUrl` at any self-hosted `vers-vmm` instance.
+- **Burst Cloud & self-hosted** — defaults to `https://vers.sh` with `VERS_API_KEY`, or point `base_url` / `baseUrl` at any self-hosted `vers-vmm` instance.
 
 ## Quickstart
 
@@ -21,7 +21,7 @@ Official zero-dependency Python and TypeScript/JavaScript SDKs for [Vers Burst](
 ```python
 from vers_burst import Burst
 
-burst = Burst()  # reads VERS_API_KEY, defaults to https://burst.vers.sh
+burst = Burst()  # reads VERS_API_KEY, defaults to https://vers.sh
 with burst.session() as sh:
     sh.write_file("hello.py", "print(6 * 7)\n")
     print(sh.exec("python3 hello.py").output)
@@ -32,7 +32,7 @@ with burst.session() as sh:
 ```ts
 import { Burst } from "vers-burst";
 
-const burst = new Burst(); // reads VERS_API_KEY, defaults to https://burst.vers.sh
+const burst = new Burst(); // reads VERS_API_KEY, defaults to https://vers.sh
 const sh = await burst.session();
 try {
   await sh.writeFile("hello.py", "print(6 * 7)\n");
@@ -53,7 +53,7 @@ bash contract_test/run.sh
 
 ## Documentation
 
-Full API reference and console: [burst.vers.sh/docs](https://burst.vers.sh/docs)
+Full API reference and console: [vers.sh/docs](https://vers.sh/docs)
 
 ## License
 

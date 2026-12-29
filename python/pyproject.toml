@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vers-burst"
-version = "0.1.2"
+version = "0.1.3"
 description = "Zero-dependency Python SDK for Vers Burst sub-millisecond KVM microVM sandboxes"
 readme = "README.md"
 license = "Apache-2.0"
@@ -29,8 +29,8 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://burst.vers.sh"
-Documentation = "https://burst.vers.sh/docs"
+Homepage = "https://vers.sh"
+Documentation = "https://vers.sh/docs"
 Repository = "https://github.com/hdresearch/vers-burst-sdk"
 Issues = "https://github.com/hdresearch/vers-burst-sdk/issues"
 

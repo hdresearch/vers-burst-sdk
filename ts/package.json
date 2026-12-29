@@ -1,10 +1,10 @@
 {
   "name": "vers-burst",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Zero-dependency TypeScript/JavaScript SDK for Vers Burst sub-millisecond KVM microVM sandboxes",
   "license": "Apache-2.0",
   "author": "HDR <support@hdr.is>",
-  "homepage": "https://burst.vers.sh",
+  "homepage": "https://vers.sh",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/hdresearch/vers-burst-sdk.git",

@@ -330,7 +330,7 @@ class _KeepAliveHttpPool:
 _HTTP_POOL = _KeepAliveHttpPool()
 
 
-DEFAULT_BASE_URL = "https://burst.vers.sh"
+DEFAULT_BASE_URL = "https://vers.sh"
 
 
 class VersShellError(RuntimeError):
@@ -1310,7 +1310,7 @@ class Burst:
     """High-level Vers Burst client holding `base_url` and `api_key` defaults.
 
     Reads `VERS_API_KEY` and `VERS_BURST_URL` from the environment when omitted,
-    defaulting `base_url` to `https://burst.vers.sh`.
+    defaulting `base_url` to `https://vers.sh`.
     """
 
     def __init__(
